@@ -36,6 +36,15 @@ let onPut: (a: any, body: any) => void;
 let keepWrites: boolean;
 let client: Client;
 
+/** A separate MCP session: its own server instance, as http-server.ts creates. */
+async function connect(): Promise<Client> {
+	const server = new IntervalsMcpServer({ apiKey: "k", athleteId: "i0", baseUrl: "https://example.test" } as any);
+	const [a, b] = InMemoryTransport.createLinkedPair();
+	const c = new Client({ name: "t", version: "0" });
+	await Promise.all([server.server.connect(a), c.connect(b)]);
+	return c;
+}
+
 const writes = () => calls.filter((c) => c.method !== "GET");
 async function call(name: string, args: Record<string, unknown> = {}) {
 	const r: any = await client.callTool({ name, arguments: args });
@@ -83,10 +92,7 @@ beforeEach(async () => {
 		if (c.path.endsWith("/sport-settings")) return ok(settings);
 		return ok({ icu_resting_hr: 50 });
 	});
-	const server = new IntervalsMcpServer({ apiKey: "k", athleteId: "i0", baseUrl: "https://example.test" } as any);
-	const [a, b] = InMemoryTransport.createLinkedPair();
-	client = new Client({ name: "t", version: "0" });
-	await Promise.all([server.server.connect(a), client.connect(b)]);
+	client = await connect();
 });
 afterEach(() => vi.unstubAllGlobals());
 
@@ -205,6 +211,17 @@ describe("merge_duplicate_activities", () => {
 		arrange();
 		expect((await call("merge_duplicate_activities", { pairs, confirm: true })).failed).toBe(1);
 		expect(writes()).toHaveLength(0);
+	});
+	it("two sessions merging different imports into one activity cannot both delete", async () => {
+		const other = strength("aaaaaaaa-0000-0000-0000-000000000002");
+		other.exercises[0].sets[0].reps = 99;
+		activities.push(hevy({ id: "i3", strength: other }));
+		const second = await connect();
+		const run = (c: Client, merge_id: string) =>
+			c.callTool({ name: "merge_duplicate_activities", arguments: { pairs: [{ keep_id: "i1", merge_id }], confirm: true } });
+		await Promise.all([run(client, "i2"), run(second, "i3")]);
+		expect(writes().filter((c) => c.method === "DELETE")).toHaveLength(1);
+		expect(activities).toHaveLength(2);
 	});
 	it("resumes after an interrupted run, and stops a batch at the first failure", async () => {
 		activities[0].strength = strength();

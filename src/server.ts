@@ -29,6 +29,7 @@ import {
 	type StatsResult,
 } from "./signal.js";
 import { pearson } from "./stats.js";
+import { withStrengthLock } from "./mutex.js";
 import {
 	MAX_START_GAP_SECONDS,
 	findDuplicatePairs,
@@ -556,7 +557,8 @@ export class IntervalsMcpServer {
 				if (Object.keys(body).length === 0) {
 					throw new Error("No activity fields supplied to update (rpe and duration_minutes are not stored; use icu_rpe).");
 				}
-				const updated = stripNull(await this.client.updateActivity(args.activity_id, body));
+				const write = () => this.client.updateActivity(args.activity_id, body);
+				const updated = stripNull(await (body.strength !== undefined ? withStrengthLock(write) : write()));
 				return text(withWarning(updated, missingLoadWarning({ ...args, type: args.type ?? updated.type })));
 			},
 		);
@@ -1666,7 +1668,9 @@ export class IntervalsMcpServer {
 				const results: Record<string, unknown>[] = [];
 				for (const pair of args.pairs) {
 					try {
-						results.push(await this.mergePair(pair.keep_id, pair.merge_id, args.confirm === true));
+						// Locked across sessions: concurrent merges into one activity could
+						// each verify their own copy and then delete both imports.
+						results.push(await withStrengthLock(() => this.mergePair(pair.keep_id, pair.merge_id, args.confirm === true)));
 					} catch (e) {
 						results.push({ ...pair, status: "failed", error: e instanceof Error ? e.message : String(e) });
 						if (args.confirm === true) break;
