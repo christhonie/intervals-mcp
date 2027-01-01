@@ -48,7 +48,8 @@ can't find in the repo, it's in the Outline doc.
 - `src/intervals-client.ts` — hand-written typed API client (~10 endpoints).
   `openapi-spec.json` is the committed field-name source of truth (we do **not**
   generate the client — see ADR-003).
-- `src/business.ts` — Rule 1 load calc + readiness flags. `src/dates.ts` — date
+- `src/business.ts` — readiness flags + missing-load warning. `src/strength.ts` —
+  strength summaries + duplicate-session matching. `src/dates.ts` — date
   helpers.
 - `src/http-server.ts` / `src/oauth-provider.ts` / `src/oauth-store.ts` —
   Streamable HTTP transport + OAuth 2.1/PKCE (claude.ai connectors require the
@@ -57,12 +58,15 @@ can't find in the repo, it's in the Outline doc.
 
 ## Business rules (baked into write tools)
 
-- **Rule 1 (WeightTraining only):** when `rpe` + `duration_minutes` are supplied
-  without an explicit `icu_training_load`, load = `round(rpe × minutes × 0.15)`.
-  **Never** auto-computed for Ride/VirtualRide etc. — it would corrupt TSS.
+- **Rule 1 is retired (0.1.18, ADR-016).** Training load is **never** computed from
+  RPE for any sport. `rpe` + `duration_minutes` without `icu_training_load` on
+  WeightTraining writes no load and returns a warning.
+- **Hevy sessions sync natively** to Intervals.icu (`source: HEVY`, `strength`
+  object). Update the synced activity; don't create a second one (ADR-017).
 - **Tags** pass through unchanged.
 - **Preview-by-default** guard on the riskiest writes (`update_sport_settings`,
-  `update_activity_type`): without `confirm: true` they return a diff and write
+  `update_activity_type`, `delete_event`, `delete_activity`,
+  `merge_duplicate_activities`): without `confirm: true` they return a diff and write
   nothing.
 - Event colours: PLAN events require **bare hex** (no `#`); the `#` is stripped
   before sending (`stripHash`). NOTE events tolerate `#`.

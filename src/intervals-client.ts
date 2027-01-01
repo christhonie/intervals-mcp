@@ -132,6 +132,10 @@ export class IntervalsClient {
 		return this.request("PUT", `/api/v1/activity/${normalizeActivityId(activityId)}`, { body });
 	}
 
+	deleteActivity(activityId: string): Promise<any> {
+		return this.request("DELETE", `/api/v1/activity/${normalizeActivityId(activityId)}`);
+	}
+
 	createManualActivity(body: Record<string, unknown>): Promise<any> {
 		return this.request("POST", this.athletePath("/activities/manual"), { body });
 	}
@@ -201,9 +205,16 @@ export class IntervalsClient {
 		return this.request("GET", this.athletePath("/sport-settings"));
 	}
 
-	/** Update one sport-settings record by its id (ftp, lthr, max_hr, zones, …). */
+	/**
+	 * Update one sport-settings record by its id (ftp, lthr, max_hr, zones, …).
+	 * recalcHrZones is a required query param; false keeps the zones we send (or
+	 * the existing ones) instead of having them re-derived from LTHR.
+	 */
 	updateSportSettings(id: number | string, body: Record<string, unknown>): Promise<any> {
-		return this.request("PUT", this.athletePath(`/sport-settings/${id}`), { body });
+		return this.request("PUT", this.athletePath(`/sport-settings/${id}`), {
+			query: { recalcHrZones: false },
+			body,
+		});
 	}
 
 	/** The athlete object. Holds athlete-level fields such as icu_resting_hr. */

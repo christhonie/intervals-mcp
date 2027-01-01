@@ -6,36 +6,24 @@
  * See docs decision log and the project handover for provenance.
  */
 
-/** Rule 1 — load calculation for WeightTraining only. */
-export function computeWeightTrainingLoad(rpe: number, durationMinutes: number): number {
-	return Math.round(rpe * durationMinutes * 0.15);
-}
-
 /**
- * Apply Rule 1 to an event/activity body in place.
- *
- * Only fires when:
- *   - type is WeightTraining, AND
- *   - rpe and duration_minutes are both provided, AND
- *   - icu_training_load was NOT explicitly provided.
- *
- * For Ride/VirtualRide/etc. the load is derived by intervals.icu from power/HR;
- * overwriting it corrupts TSS, so we never auto-compute for those types.
+ * Rule 1 (WeightTraining load = rpe × minutes × 0.15) is RETIRED: it overstated
+ * gym load 2–4× against heart-rate-based load and inflated CTL/ATL. Load is never
+ * derived from RPE. Callers that still send rpe + duration_minutes without a load
+ * get this warning so the missing load is visible rather than silently absent.
  */
-export function applyRule1(
-	body: Record<string, unknown>,
-	ctx: { type?: string; rpe?: number; duration_minutes?: number; icu_training_load?: number },
-): void {
-	const hasExplicitLoad =
-		ctx.icu_training_load !== undefined || body.icu_training_load !== undefined;
-	if (
-		ctx.type === "WeightTraining" &&
-		ctx.rpe !== undefined &&
-		ctx.duration_minutes !== undefined &&
-		!hasExplicitLoad
-	) {
-		body.icu_training_load = computeWeightTrainingLoad(ctx.rpe, ctx.duration_minutes);
-	}
+export function missingLoadWarning(ctx: {
+	type?: string;
+	rpe?: number;
+	duration_minutes?: number;
+	icu_training_load?: number;
+}): string | undefined {
+	if (ctx.type !== "WeightTraining" || ctx.icu_training_load !== undefined) return undefined;
+	if (ctx.rpe === undefined || ctx.duration_minutes === undefined) return undefined;
+	return (
+		"No training load was written: load is no longer computed from rpe + duration_minutes. " +
+		"Supply icu_training_load explicitly (the activity's hr_load when heart rate was recorded, otherwise a calibrated estimate)."
+	);
 }
 
 /** Structured readiness flags derived from PMC values for the most recent record. */

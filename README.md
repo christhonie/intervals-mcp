@@ -69,18 +69,18 @@ claude.ai ─────► /authorize, /token ──────► /mcp ─�
 | Tool | Phase | Notes |
 |---|---|---|
 | `get_fitness_metrics` | 1 | CTL/ATL/TSB/ramp/eFTP + overreachRisk/fatigueSpike flags |
-| `get_training_history` | 1 | rides vs gymSessions, Strava stubs filtered |
+| `get_training_history` | 1 | rides vs gymSessions, strength set summary, `possible_duplicates` |
 | `get_activity_detail` | 1 | non-null fields only |
 | `get_events` | 1 | category filter; `completed` flag |
 | `get_wellness` | 1 | + `hrvTrendDown` flag |
-| `push_workout` | 1 | applies Rule 1 (WeightTraining load) |
-| `update_event` | 1 | applies Rule 1; infers type from existing event |
+| `push_workout` | 1 | load only when supplied explicitly |
+| `update_event` | 1 | in-place PUT of WORKOUT/NOTE/PLAN; `TARGET` rejects it |
 | `push_note` | 1 | week-row notes via `for_week` + exclusive `end_date_local` |
 | `update_note` | 1 | in-place PUT update of an existing NOTE event |
 | `get_power_curves` | 1 | best power efforts over standard durations; ⚠ endpoint params need live validation |
-| `get_training_summary` | 1 | volume/load aggregates |
-| `update_activity` | 2 | write load/description to a completed activity |
-| `create_activity` | 2 | manual activity, `source=MANUAL` |
+| `get_training_summary` | 1 | volume/load aggregates; reports duplicate overcount |
+| `update_activity` | 2 | write load/description/`strength` sets to a completed activity |
+| `create_activity` | 2 | manual activity, `source=MANUAL`; refuses if the session already exists |
 | `get_weekly_targets` | 3 | Plan Builder `TARGET` + compliance calc |
 | `push_weekly_target` | 3 | write/update a weekly `TARGET` |
 | `push_sport_targets` | 3 | per-sport weekly `TARGET`s (delete-then-recreate); empty array clears the week |
@@ -99,6 +99,10 @@ claude.ai ─────► /authorize, /token ──────► /mcp ─�
 | `compute_derivative` | 11 | 1st/2nd derivative derived stream |
 | `extract_segment` | 11 | materialise raw/smoothed values over a window |
 | `align_events_to_stream` | 11 | event-locked windows + mean response shape |
+| `delete_event` | 12 | ⚠ preview-by-default; completed events also need `force:true` |
+| `get_sport_settings` | 12 | FTP/LTHR/max-HR/zones for every sport + resting HR |
+| `delete_activity` | 12 | ⚠ preview-by-default; recorded or paired activities also need `force:true` |
+| `merge_duplicate_activities` | 12 | ⚠ scan, then merge Hevy imports into the matching manual entries |
 
 <!-- TOOLS:END -->
 
@@ -108,13 +112,13 @@ Phase 11 tools accept either a raw stream name or a derived handle (e.g.
 
 ### Business rules (server-side)
 
-- **Rule 1 — WeightTraining load:** when `rpe` and `duration_minutes` are supplied
-  without an explicit `icu_training_load`, load = `round(rpe × minutes × 0.15)`.
-  Never auto-computed for power/HR sports (it would corrupt TSS).
+- **Training load is never computed from RPE.** For WeightTraining supply
+  `icu_training_load` explicitly; sending only `rpe` + `duration_minutes` returns a
+  warning and writes no load. (The former "Rule 1" formula was retired in 0.1.18.)
 - **Tags** pass through unchanged.
 - **Preview-by-default** on the riskiest writes (`update_sport_settings`,
-  `update_activity_type`): without `confirm:true` they return a diff and write
-  nothing.
+  `update_activity_type`, `delete_event`, `delete_activity`,
+  `merge_duplicate_activities`): without `confirm:true` they change nothing.
 - **Event colours:** PLAN events require **bare hex** (the leading `#` is
   stripped); NOTE events tolerate `#`.
 
