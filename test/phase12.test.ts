@@ -206,6 +206,7 @@ describe("merge_duplicate_activities", () => {
 		["not an import", () => (activities[1].source = "MANUAL")],
 		["import has heart rate", () => (activities[1].has_heartrate = true)],
 		["different session", () => (activities[1].start_date_local = "2026-12-08T18:51:36")],
+		["conflicting event links", () => (activities[1].paired_event_id = 8)],
 		["keep has other sets", () => (activities[0].strength = { exercises: [{ name: "Other", sets: [{ reps: 1 }] }] })],
 	])("refuses: %s", async (_n, arrange) => {
 		arrange();

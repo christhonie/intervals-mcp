@@ -1701,6 +1701,12 @@ export class IntervalsMcpServer {
 		const matched_by = matchSession(source, keep);
 		if (!matched_by) throw new Error(`${keepId} and ${mergeId} do not look like the same session.`);
 
+		if (keep.paired_event_id != null && source.paired_event_id != null && keep.paired_event_id !== source.paired_event_id) {
+			throw new Error(
+				`${keepId} and ${mergeId} are paired to different planned events (${keep.paired_event_id} and ${source.paired_event_id}); resolve that before merging.`,
+			);
+		}
+
 		const wanted = strengthFingerprint(source.strength);
 		const alreadyCopied = strengthFingerprint(keep.strength) === wanted;
 		if (keep.strength?.exercises?.length && !alreadyCopied) {
