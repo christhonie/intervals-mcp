@@ -1615,13 +1615,15 @@ export class IntervalsMcpServer {
 			{
 				description:
 					"Delete one completed activity. Preview-by-default: without confirm:true it returns the activity and deletes NOTHING. " +
-					"An activity with recorded sensor data, or paired to a planned event, is refused unless force:true is also passed. For a session that exists twice, use merge_duplicate_activities instead so its sets are kept.",
+					"An activity with recorded sensor data, paired to a planned event, or returned with incomplete details (Strava stubs) is refused unless force:true is also passed. For a session that exists twice, use merge_duplicate_activities instead so its sets are kept.",
 				inputSchema: schemas.DeleteActivityInput,
 				annotations: DESTRUCTIVE,
 			},
 			async (args) => {
 				const activity = await this.client.getActivity(args.activity_id);
 				const risks: string[] = [];
+				// Strava activities come back as a stub, so absent fields prove nothing.
+				if (activity?.moving_time == null) risks.push("returned incomplete details (e.g. a Strava stub), so sensor data and event links cannot be ruled out");
 				if (hasRecordedData(activity)) risks.push("has recorded sensor data");
 				if (activity?.paired_event_id != null) risks.push("is paired to a planned event");
 				const brief = activityBrief(activity ?? {});

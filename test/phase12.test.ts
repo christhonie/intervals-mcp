@@ -233,6 +233,13 @@ describe("delete tools", () => {
 	});
 });
 
+it("delete_activity treats a Strava stub as a risk", async () => {
+	activities = [{ id: "i3", source: "STRAVA" }];
+	expect(await call("delete_activity", { activity_id: "i3" })).toMatchObject({ preview: true, requires_force: true });
+	expect((await call("delete_activity", { activity_id: "i3", confirm: true })).deleted).toBe(false);
+	expect(writes()).toHaveLength(0);
+});
+
 describe("sport settings", () => {
 	const hr_zones = [120, 148, 162, 172, 178, 181, 190];
 	it("sends the full record with recalcHrZones=false on an HR-zone write", async () => {

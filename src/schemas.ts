@@ -527,7 +527,7 @@ export const DeleteActivityInput = {
 	force: z
 		.boolean()
 		.optional()
-		.describe("Required, with confirm, to delete an activity that has recorded sensor data or is paired to a planned event."),
+		.describe("Required, with confirm, to delete an activity that has recorded sensor data, is paired to a planned event, or comes back with incomplete details."),
 };
 
 export const MergeDuplicateActivitiesInput = {
