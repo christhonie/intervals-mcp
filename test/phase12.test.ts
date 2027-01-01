@@ -34,6 +34,7 @@ let events: any[];
 let settings: any[];
 let onPut: (a: any, body: any) => void;
 let keepWrites: boolean;
+let beforePut: (body: any) => Promise<void>;
 let client: Client;
 
 /** A separate MCP session: its own server instance, as http-server.ts creates. */
@@ -59,6 +60,7 @@ beforeEach(async () => {
 	settings = [{ id: 5, types: ["Ride"], ftp: 200, lthr: 170, max_hr: 190, power_zones: [55, 75, 90, 105, 120, 150, 999], hr_zones: [1, 2, 3, 4, 5, 6, 7] }];
 	onPut = (a, body) => Object.assign(a, body);
 	keepWrites = true;
+	beforePut = async () => {};
 	vi.stubGlobal("fetch", async (url: string, init: any) => {
 		const u = new URL(url);
 		const c: Call = { method: init.method, path: u.pathname, query: u.searchParams, body: init.body ? JSON.parse(init.body) : undefined };
@@ -70,7 +72,10 @@ beforeEach(async () => {
 			const a = activities.find((x) => x.id === last);
 			if (!a) return missing();
 			if (c.method === "DELETE") activities = activities.filter((x) => x !== a);
-			if (c.method === "PUT") onPut(a, c.body);
+			if (c.method === "PUT") {
+				await beforePut(c.body);
+				onPut(a, c.body);
+			}
 			return ok(a);
 		}
 		if (c.path.endsWith("/activities")) return ok(activities);
@@ -228,6 +233,12 @@ describe("merge_duplicate_activities", () => {
 		const other = strength("aaaaaaaa-0000-0000-0000-000000000002");
 		other.exercises[0].sets[0].reps = 99;
 		activities.push(hevy({ id: "i3", strength: other }));
+		// Worst case: the second session has read the kept activity, but its write
+		// lands only after the first has verified its copy and deleted its import.
+		beforePut = async (body) => {
+			if (body.strength.external_id !== other.external_id) return;
+			await vi.waitFor(() => expect(activities.some((a) => a.id === "i2")).toBe(false));
+		};
 		const second = await connect();
 		const run = (c: Client, merge_id: string) =>
 			c.callTool({ name: "merge_duplicate_activities", arguments: { pairs: [{ keep_id: "i1", merge_id }], confirm: true } });
