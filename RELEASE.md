@@ -6,7 +6,7 @@ only** — the CI release pipeline (`.github/workflows/release.yml`) builds the
 image from that version on merge to `main` and bumps `k8s/deployment.yaml`
 itself (do not bump the manifest in a PR; see ADR-013/the pipeline header).
 
-## 0.1.17 — 2027-01-01
+## 0.1.18 — 2027-01-01
 
 Phase 12 — Rule 1 retired, delete and sport-settings tools, and support for the
 strength data Intervals.icu now imports from Hevy.
@@ -36,6 +36,17 @@ strength data Intervals.icu now imports from Hevy.
   and zones, passes the required `recalcHrZones=false`, and reads the record back to
   report `persisted`.
 - `openapi-spec.json` refreshed from the live API.
+
+## 0.1.17 — 2027-01-01
+
+OAuth store hardening (PR #17).
+
+### Fixed
+- **Single-use tokens are consumed atomically.** Authorization codes and refresh
+  tokens are redeemed with one get-and-delete (`GETDEL` on Redis), so concurrent
+  requests cannot redeem the same one twice.
+- **Redis write failures propagate**, so a token that was never stored is no longer
+  issued. Reads still fall back to re-authentication.
 
 ## 0.1.16 — 2026-06-13
 

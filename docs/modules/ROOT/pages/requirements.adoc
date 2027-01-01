@@ -26,7 +26,7 @@ It runs in parallel with the athlete's existing managed connector and takes over
 
 These rules are embedded in the server so the calling agent never performs arithmetic or multi-step orchestration.
 
-Rule 1 — Load calculation (WeightTraining only) — RETIRED in v0.1.17::
+Rule 1 — Load calculation (WeightTraining only) — RETIRED in v0.1.18::
 Load is no longer computed from RPE for any activity type; see ADR-016. The original requirement is kept for history. When a caller provides `rpe` and `duration_minutes` but not `icu_training_load`, compute `icu_training_load = round(rpe × duration_minutes × 0.15)`.
 For all other activity types (`Ride`, `VirtualRide`, …) load is never auto-computed — Intervals.icu derives it from power and HR, and overwriting it corrupts TSS.
 

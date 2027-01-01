@@ -402,7 +402,7 @@ Consequences::
 | 2026-06-13 | Phase 10 — `get_activity_streams` (raw per-second streams) added for the SmO₂ + DFA α1 baselining programme (v0.1.14). API shape differed from the handover spec (query param `types`, array response) — see ADR-013.
 | 2026-06-13 | Phase 11 (part 1) — Signal Processing Toolkit foundation + 5 reducer tools (`detect_threshold_crossings`, `detect_peaks_nadirs`, `compute_epoch_stats`, `compute_correlation_window`, `detect_plateaus`) at v0.1.15. Derived-stream handles + shared cached fetch; vitest harness + `i156869660` fixture. Shapers + `align_events_to_stream` follow in v0.1.16. See ADR-014.
 | 2026-06-13 | Phase 11 (part 2) — `smooth_stream`/`compute_derivative` (handle producers), `extract_segment`, `align_events_to_stream`, correlation `lag_scan_seconds`, and opt-in `include_stream`/`include_streams` at v0.1.16. The v0.1.15 "note B" lag-compensation fields were withdrawn in favour of exposing the intermediate stream. See ADR-015.
-| 2027-01-01 | Phase 12 — Rule 1 retired (ADR-016); `delete_event`, `get_sport_settings`, `delete_activity`, `merge_duplicate_activities`; native Hevy `strength` support and duplicate reporting (ADR-017); HR-zone write fix (ADR-018); OpenAPI spec refreshed. v0.1.17.
+| 2027-01-01 | Phase 12 — Rule 1 retired (ADR-016); `delete_event`, `get_sport_settings`, `delete_activity`, `merge_duplicate_activities`; native Hevy `strength` support and duplicate reporting (ADR-017); HR-zone write fix (ADR-018); OpenAPI spec refreshed. v0.1.18.
 |===
 
 == Validation status

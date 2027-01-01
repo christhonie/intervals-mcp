@@ -58,7 +58,7 @@ can't find in the repo, it's in the Outline doc.
 
 ## Business rules (baked into write tools)
 
-- **Rule 1 is retired (0.1.17, ADR-016).** Training load is **never** computed from
+- **Rule 1 is retired (0.1.18, ADR-016).** Training load is **never** computed from
   RPE for any sport. `rpe` + `duration_minutes` without `icu_training_load` on
   WeightTraining writes no load and returns a warning.
 - **Hevy sessions sync natively** to Intervals.icu (`source: HEVY`, `strength`

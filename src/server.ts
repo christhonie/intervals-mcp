@@ -42,7 +42,7 @@ import {
 } from "./strength.js";
 import * as schemas from "./schemas.js";
 
-const VERSION = "0.1.17";
+const VERSION = "0.1.18";
 
 const INSTRUCTIONS = [
 	"Intervals.icu MCP — live access to the athlete's training data and calendar.",

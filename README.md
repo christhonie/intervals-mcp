@@ -114,7 +114,7 @@ Phase 11 tools accept either a raw stream name or a derived handle (e.g.
 
 - **Training load is never computed from RPE.** For WeightTraining supply
   `icu_training_load` explicitly; sending only `rpe` + `duration_minutes` returns a
-  warning and writes no load. (The former "Rule 1" formula was retired in 0.1.17.)
+  warning and writes no load. (The former "Rule 1" formula was retired in 0.1.18.)
 - **Tags** pass through unchanged.
 - **Preview-by-default** on the riskiest writes (`update_sport_settings`,
   `update_activity_type`, `delete_event`, `delete_activity`,
