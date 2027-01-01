@@ -118,6 +118,11 @@ export function strengthFingerprint(strength: any): string {
 	return JSON.stringify(
 		(strength?.exercises ?? []).map((e: any) => [
 			e.external_id ?? e.id ?? e.name ?? null,
+			e.measure ?? null,
+			e.per_side ?? false,
+			e.superset ?? null,
+			e.rest ?? null,
+			e.note ?? null,
 			(e.sets ?? []).map((s: any) => [
 				s.type ?? "normal",
 				s.reps ?? null,

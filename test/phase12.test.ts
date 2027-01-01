@@ -196,6 +196,17 @@ describe("merge_duplicate_activities", () => {
 		expect(r.results[0].error).toMatch(/NOT deleted/);
 		expect(activities).toHaveLength(2);
 	});
+	it.each(["measure", "per_side", "superset", "rest", "note"])("never deletes when the read-back lost %s", async (field) => {
+		const values: Record<string, unknown> = { measure: "weight_reps", per_side: true, superset: "1", rest: 90, note: "slow" };
+		activities[1].strength.exercises[0][field] = values[field];
+		onPut = (a, body) => {
+			Object.assign(a, structuredClone(body));
+			delete a.strength.exercises[0][field];
+		};
+		const r = await call("merge_duplicate_activities", { pairs, confirm: true });
+		expect(r.results[0].error).toMatch(/NOT deleted/);
+		expect(activities).toHaveLength(2);
+	});
 	it("never deletes when the write altered the load, and reports the old value", async () => {
 		onPut = (a, body) => Object.assign(a, body, { icu_training_load: 0 });
 		const r = await call("merge_duplicate_activities", { pairs, confirm: true });
