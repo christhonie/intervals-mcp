@@ -2,7 +2,7 @@
  * Intervals.icu MCP server — tool definitions.
  *
  * Each tool wraps one or more Intervals.icu endpoints and folds in the
- * coaching-layer logic (Rule 1 load calc, structured readiness flags, week-row
+ * coaching-layer logic (structured readiness flags, duplicate detection, week-row
  * note semantics, Plan Builder targets) so the calling agent gets a complete
  * result from a single call. See docs/ for requirements and the decision log.
  */
@@ -10,7 +10,7 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { IntervalsClient, IntervalsApiError, normalizeActivityId } from "./intervals-client.js";
 import type { IntervalsConfig } from "./config.js";
-import { applyRule1, fitnessFlags, hrvTrendDown } from "./business.js";
+import { fitnessFlags, hrvTrendDown, missingLoadWarning } from "./business.js";
 import { addDays, daysAgo, daysFromNow, isMonday, toDateTime, today, weekStartMonday } from "./dates.js";
 import { StreamService, parseRef } from "./streams.js";
 import {
@@ -29,9 +29,20 @@ import {
 	type StatsResult,
 } from "./signal.js";
 import { pearson } from "./stats.js";
+import {
+	MAX_START_GAP_SECONDS,
+	findDuplicatePairs,
+	hasRecordedData,
+	isStrengthImport,
+	matchSession,
+	startGapSeconds,
+	strengthFingerprint,
+	summarizeStrength,
+	type DuplicatePair,
+} from "./strength.js";
 import * as schemas from "./schemas.js";
 
-const VERSION = "0.1.16";
+const VERSION = "0.1.17";
 
 const INSTRUCTIONS = [
 	"Intervals.icu MCP — live access to the athlete's training data and calendar.",
@@ -41,9 +52,11 @@ const INSTRUCTIONS = [
 	"athlete's current date before scheduling.",
 	"",
 	"BUSINESS RULES baked into write tools:",
-	"- Rule 1 (WeightTraining only): when rpe + duration_minutes are supplied without",
-	"  an explicit icu_training_load, load is computed as round(rpe*minutes*0.15).",
-	"  For Ride/VirtualRide etc. load is NEVER auto-computed (it would corrupt TSS).",
+	"- Training load is NEVER computed from RPE. For WeightTraining supply",
+	"  icu_training_load explicitly (hr_load when heart rate was recorded). For",
+	"  Ride/VirtualRide leave it to Intervals.icu (overwriting it corrupts TSS).",
+	"- Hevy workouts sync to Intervals.icu by themselves. Update the synced activity",
+	"  after a gym session; do not create a second one.",
 	"- Tags pass through unchanged.",
 	"- Notes can render on the week row via for_week + an exclusive end_date_local.",
 ].join("\n");
@@ -97,6 +110,27 @@ function stripNull(obj: Record<string, any>): Record<string, any> {
 	return out;
 }
 
+/** Attach a warning to a write result without disturbing its shape when there is none. */
+function withWarning(result: any, warning: string | undefined): any {
+	return warning ? { ...(result ?? {}), warning } : result;
+}
+
+/** The fields that identify an activity in previews and duplicate reports. */
+function activityBrief(a: any): Record<string, any> {
+	return pick(a, ["id", "name", "type", "source", "start_date_local", "moving_time", "icu_training_load", "kg_lifted", "paired_event_id"]);
+}
+
+function pairBrief(p: DuplicatePair) {
+	return {
+		keep_id: p.keep.id,
+		merge_id: p.merge.id,
+		start_date_local: p.keep.start_date_local,
+		keep_name: p.keep.name,
+		merge_name: p.merge.name,
+		matched_by: p.matched_by,
+	};
+}
+
 /** Wellness record's date is stored in its `id` field (YYYY-MM-DD). */
 function wellnessDate(r: any): string {
 	return r?.id ?? r?.date ?? "";
@@ -113,6 +147,7 @@ function stripHash(color: string): string {
 
 const RO = { readOnlyHint: true, idempotentHint: true } as const;
 const WRITE = { readOnlyHint: false, idempotentHint: false } as const;
+const DESTRUCTIVE = { readOnlyHint: false, destructiveHint: true, idempotentHint: true } as const;
 const WRITE_IDEM = { readOnlyHint: false, idempotentHint: true } as const;
 
 /**
@@ -140,6 +175,7 @@ export class IntervalsMcpServer {
 		this.registerPhase10();
 		this.registerPhase11();
 		this.registerPhase11Part2();
+		this.registerPhase12();
 	}
 
 	// ── Phase 1 ──
@@ -184,7 +220,7 @@ export class IntervalsMcpServer {
 			"get_training_history",
 			{
 				description:
-					"Recent completed activities with key metrics, split into rides and gymSessions, newest first. Filters out Strava stub activities (null moving_time).",
+					"Recent completed activities with key metrics, split into rides and gymSessions, newest first. Strength sessions include a compact strength summary (exercises and sets) when available. possible_duplicates lists sessions present twice (e.g. a manual entry plus its Hevy import) — count those once, and resolve them with merge_duplicate_activities. Filters out Strava stub activities (null moving_time).",
 				inputSchema: schemas.GetTrainingHistoryInput,
 				annotations: RO,
 			},
@@ -195,6 +231,7 @@ export class IntervalsMcpServer {
 					"id",
 					"name",
 					"type",
+					"source",
 					"start_date_local",
 					"moving_time",
 					"icu_training_load",
@@ -205,13 +242,18 @@ export class IntervalsMcpServer {
 					"kg_lifted",
 					"description",
 				];
-				const mapped = acts
-					.filter((a: any) => a.moving_time != null)
-					.map((a: any) => pick(a, fields))
+				const valid = acts.filter((a: any) => a.moving_time != null);
+				const duplicates = findDuplicatePairs(valid).map(pairBrief);
+				const mapped = valid
+					.map((a: any): Record<string, any> => {
+						const strength = summarizeStrength(a.strength);
+						return strength ? { ...pick(a, fields), strength } : pick(a, fields);
+					})
 					.sort((a, b) => String(b.start_date_local).localeCompare(String(a.start_date_local)));
 				return text({
 					rides: mapped.filter((a) => isRide(a.type)),
 					gymSessions: mapped.filter((a) => !isRide(a.type)),
+					...(duplicates.length ? { possible_duplicates: duplicates } : {}),
 				});
 			},
 		);
@@ -302,7 +344,7 @@ export class IntervalsMcpServer {
 			"push_workout",
 			{
 				description:
-					"Write a planned workout to the calendar (category WORKOUT). Applies Rule 1 for WeightTraining. The indoor field is only set if explicitly provided.",
+					"Write a planned workout to the calendar (category WORKOUT). Load is only set if icu_training_load is supplied. The indoor field is only set if explicitly provided.",
 				inputSchema: schemas.PushWorkoutInput,
 				annotations: WRITE,
 			},
@@ -318,13 +360,7 @@ export class IntervalsMcpServer {
 				if (args.icu_training_load !== undefined) body.icu_training_load = args.icu_training_load;
 				if (args.tags !== undefined) body.tags = args.tags;
 				if (args.indoor !== undefined) body.indoor = args.indoor;
-				applyRule1(body, {
-					type: args.type,
-					rpe: args.rpe,
-					duration_minutes: args.duration_minutes,
-					icu_training_load: args.icu_training_load,
-				});
-				return text(await this.client.createEvent(body));
+				return text(withWarning(await this.client.createEvent(body), missingLoadWarning(args)));
 			},
 		);
 
@@ -332,7 +368,7 @@ export class IntervalsMcpServer {
 			"update_event",
 			{
 				description:
-					"Update a planned WORKOUT, NOTE or PLAN event in place (PUT). Applies Rule 1 when rpe + duration_minutes are given without an explicit load; the type is inferred from the existing event if not supplied. Accepts an optional color (hex, with or without #; a leading # is stripped — PLAN bars require bare hex) and optional start_date_local / end_date_local to move or resize an event (e.g. shorten a PLAN phase bar). Only supplied fields are changed. NOTE: TARGET events reject PUT (including date changes) — use push_weekly_target or push_sport_targets (delete-then-recreate) to change a TARGET.",
+					"Update a planned WORKOUT, NOTE or PLAN event in place (PUT). Accepts an optional color (hex, with or without #; a leading # is stripped — PLAN bars require bare hex) and optional start_date_local / end_date_local to move or resize an event (e.g. shorten a PLAN phase bar). Only supplied fields are changed. NOTE: TARGET events reject PUT (including date changes) — use push_weekly_target or push_sport_targets (delete-then-recreate) to change a TARGET.",
 				inputSchema: schemas.UpdateEventInput,
 				annotations: WRITE_IDEM,
 			},
@@ -348,15 +384,11 @@ export class IntervalsMcpServer {
 				// rejects them ("Cannot change TARGET date") — see push_weekly_target.
 				if (args.start_date_local !== undefined) body.start_date_local = toDateTime(args.start_date_local);
 				if (args.end_date_local !== undefined) body.end_date_local = toDateTime(args.end_date_local);
-				if (args.rpe !== undefined && args.duration_minutes !== undefined && args.icu_training_load === undefined) {
-					let type = args.type;
-					if (!type) {
-						const existing = await this.client.getEvent(args.event_id);
-						type = existing?.type;
-					}
-					applyRule1(body, { type, rpe: args.rpe, duration_minutes: args.duration_minutes });
+				if (Object.keys(body).length === 0) {
+					throw new Error("No event fields supplied to update (rpe and duration_minutes are not stored).");
 				}
-				return text(await this.client.updateEvent(args.event_id, body));
+				const updated = await this.client.updateEvent(args.event_id, body);
+				return text(withWarning(updated, missingLoadWarning({ ...args, type: args.type ?? updated?.type })));
 			},
 		);
 
@@ -455,7 +487,7 @@ export class IntervalsMcpServer {
 			"get_training_summary",
 			{
 				description:
-					"Aggregate training load and volume for a period: total/ride/gym hours and load, plus avg_ctl, max_atl, min_tsb from wellness.",
+					"Aggregate training load and volume for a period: total/ride/gym hours and load, plus avg_ctl, max_atl, min_tsb from wellness. When the same session exists twice, totals still include both copies and a duplicates block reports how much to subtract.",
 				inputSchema: schemas.GetTrainingSummaryInput,
 				annotations: RO,
 			},
@@ -471,6 +503,7 @@ export class IntervalsMcpServer {
 				const load = (list: any[]) => list.reduce((s, a) => s + (toNum(a.icu_training_load) ?? 0), 0);
 				const rides = valid.filter((a: any) => isRide(a.type));
 				const gym = valid.filter((a: any) => !isRide(a.type));
+				const copies = findDuplicatePairs(valid).map((p) => p.merge);
 				const ctls = (wellness ?? []).map((r: any) => toNum(r.ctl)).filter((n): n is number => n !== null);
 				const atls = (wellness ?? []).map((r: any) => toNum(r.atl)).filter((n): n is number => n !== null);
 				const tsbs = (wellness ?? [])
@@ -489,6 +522,16 @@ export class IntervalsMcpServer {
 					min_tsb: tsbs.length ? Math.round(Math.min(...tsbs)) : null,
 					ride_count: rides.length,
 					gym_count: gym.length,
+					...(copies.length
+						? {
+								duplicates: {
+									count: copies.length,
+									overcounted_hours: round2(hours(copies)),
+									overcounted_load: load(copies),
+									note: "Included in the gym and total figures above. See merge_duplicate_activities.",
+								},
+							}
+						: {}),
 				});
 			},
 		);
@@ -501,22 +544,20 @@ export class IntervalsMcpServer {
 			"update_activity",
 			{
 				description:
-					"Update a completed activity (e.g. set training load and description after a gym check-in). Applies Rule 1 for WeightTraining when rpe + duration_minutes are given without an explicit load.",
+					"Update a completed activity (e.g. set training load and description after a gym check-in, or structured strength sets). Load is only set if icu_training_load is supplied.",
 				inputSchema: schemas.UpdateActivityInput,
 				annotations: WRITE_IDEM,
 			},
 			async (args) => {
 				const body: Record<string, unknown> = {};
-				for (const k of ["name", "description", "icu_rpe", "icu_training_load", "tags", "type", "kg_lifted"] as const) {
+				for (const k of ["name", "description", "icu_rpe", "icu_training_load", "tags", "type", "kg_lifted", "strength"] as const) {
 					if ((args as any)[k] !== undefined) body[k] = (args as any)[k];
 				}
-				applyRule1(body, {
-					type: args.type,
-					rpe: args.rpe,
-					duration_minutes: args.duration_minutes,
-					icu_training_load: args.icu_training_load,
-				});
-				return text(stripNull(await this.client.updateActivity(args.activity_id, body)));
+				if (Object.keys(body).length === 0) {
+					throw new Error("No activity fields supplied to update (rpe and duration_minutes are not stored; use icu_rpe).");
+				}
+				const updated = stripNull(await this.client.updateActivity(args.activity_id, body));
+				return text(withWarning(updated, missingLoadWarning({ ...args, type: args.type ?? updated.type })));
 			},
 		);
 
@@ -524,25 +565,42 @@ export class IntervalsMcpServer {
 			"create_activity",
 			{
 				description:
-					"Create a completed (manual) activity directly, bypassing the UI 'mark as done' step. Sets source=MANUAL and applies Rule 1 for WeightTraining. Link to a planned event via paired_event_id.",
+					"Create a completed (manual) activity directly, bypassing the UI 'mark as done' step. Sets source=MANUAL. Do not use it for sessions logged in Hevy: those sync on their own, so update the synced activity instead. If an activity already exists for the session, nothing is created unless allow_duplicate:true. Load is only set if icu_training_load is supplied. Link to a planned event via paired_event_id.",
 				inputSchema: schemas.CreateActivityInput,
 				annotations: WRITE,
 			},
 			async (args) => {
+				if (args.allow_duplicate !== true) {
+					const day = args.start_date_local.slice(0, 10);
+					const nearby = (await this.client.listActivities({ oldest: addDays(day, -1), newest: addDays(day, 1) })) ?? [];
+					const existing = nearby.filter(
+						(a: any) =>
+							isRide(a.type) === isRide(args.type) &&
+							(startGapSeconds(a.start_date_local, args.start_date_local) <= MAX_START_GAP_SECONDS ||
+								matchSession(a, args) === "hevy_id"),
+					);
+					if (existing.length) {
+						return text({
+							created: false,
+							reason: "An activity already exists for this session. Use update_activity on it, or pass allow_duplicate:true to create another.",
+							existing: existing.map(activityBrief),
+						});
+					}
+				}
 				const body: Record<string, unknown> = {
 					name: args.name,
 					type: args.type,
 					start_date_local: args.start_date_local,
 					source: "MANUAL",
 				};
+				if (args.icu_training_load !== undefined) body.icu_training_load = args.icu_training_load;
 				if (args.moving_time !== undefined) body.moving_time = args.moving_time;
 				if (args.description !== undefined) body.description = args.description;
 				if (args.paired_event_id !== undefined) body.paired_event_id = args.paired_event_id;
 				if (args.tags !== undefined) body.tags = args.tags;
 				if (args.indoor !== undefined) body.indoor = args.indoor;
 				if (args.kg_lifted !== undefined) body.kg_lifted = args.kg_lifted;
-				applyRule1(body, { type: args.type, rpe: args.rpe, duration_minutes: args.duration_minutes });
-				return text(await this.client.createManualActivity(body));
+				return text(withWarning(await this.client.createManualActivity(body), missingLoadWarning(args)));
 			},
 		);
 	}
@@ -787,7 +845,8 @@ export class IntervalsMcpServer {
 					"SAFETY: this changes the foundational parameters behind every zone/TSS/Pw:HR calculation, so it is preview-by-default — " +
 					"without confirm:true it returns a diff (current → proposed) and writes NOTHING. Pass confirm:true to commit. " +
 					"Only the fields you supply are changed; omitted fields are left untouched. Zone arrays must be 7 strictly-ascending values " +
-					"in the same format/order as the record's existing array (HR zones' last value must not exceed max_hr). resting_hr is athlete-level.",
+					"in the same format/order as the record's existing array (HR zones' last value must not exceed max_hr). hr_zones values are zone CEILINGS, not floors: for Z2 to start at 121, the first value is 120. " +
+					"A confirmed write is read back; persisted:false means Intervals.icu did not keep the values. resting_hr is athlete-level.",
 				inputSchema: schemas.UpdateSportSettingsInput,
 				annotations: WRITE_IDEM,
 			},
@@ -856,8 +915,20 @@ export class IntervalsMcpServer {
 				// Commit. Sport-level fields first, then athlete-level resting_hr.
 				const result: Record<string, unknown> = { confirmed: true, sport: args.sport, sport_settings_id: rec.id, changed: Object.keys(diff) };
 				if (Object.keys(sportBody).length) {
-					const updated = await this.client.updateSportSettings(rec.id, sportBody);
-					result.sport_settings = pick(updated ?? {}, ["id", "types", ...sportFields]);
+					// HR-zone-only writes are silently dropped upstream (BUG-06), so send
+					// the record's current thresholds and zones alongside them.
+					const fullBody =
+						args.hr_zones !== undefined
+							? { ...stripNull(pick(rec, ["ftp", "lthr", "max_hr", "power_zones", "hr_zones"])), ...sportBody }
+							: sportBody;
+					await this.client.updateSportSettings(rec.id, fullBody);
+					// Trust a fresh read, not the PUT response, which has echoed values
+					// that were never stored.
+					const stored = ((await this.client.listSportSettings()) ?? []).find((s: any) => s.id === rec.id) ?? {};
+					const notPersisted = Object.keys(sportBody).filter((f) => JSON.stringify(stored[f]) !== JSON.stringify(sportBody[f]));
+					result.persisted = notPersisted.length === 0;
+					if (notPersisted.length) result.not_persisted = notPersisted;
+					result.sport_settings = pick(stored, ["id", "types", ...sportFields]);
 				}
 				if (args.resting_hr !== undefined) {
 					const updatedAthlete = await this.client.updateAthlete({ icu_resting_hr: args.resting_hr });
@@ -928,7 +999,7 @@ export class IntervalsMcpServer {
 			"push_plan_block",
 			{
 				description:
-					"Create a PLAN event — a coloured phase bar that spans the Intervals.icu Plan page above the weekly TARGET rows (e.g. \"Phase 3 — Strength focus\"). The Plan Builder generates these internally; this tool creates them directly. start_date/end_date span the bar (end exclusive: the day AFTER the last visible day). color is bare hex (a leading # is stripped). type is required by the API but cosmetic for PLAN events (default Ride). No training load, no Rule 1, no for_week. Low-risk: PLAN events are freely editable/deletable afterwards.",
+					"Create a PLAN event — a coloured phase bar that spans the Intervals.icu Plan page above the weekly TARGET rows (e.g. \"Phase 3 — Strength focus\"). The Plan Builder generates these internally; this tool creates them directly. start_date/end_date span the bar (end exclusive: the day AFTER the last visible day). color is bare hex (a leading # is stripped). type is required by the API but cosmetic for PLAN events (default Ride). No training load, no for_week. Low-risk: PLAN events are freely editable/deletable afterwards.",
 				inputSchema: schemas.PushPlanBlockInput,
 				annotations: WRITE,
 			},
@@ -1466,5 +1537,204 @@ export class IntervalsMcpServer {
 				return text(result);
 			},
 		);
+	}
+
+	// ── Phase 12 — deletes, sport-settings read, duplicate merge ──
+
+	private registerPhase12(): void {
+		this.server.registerTool(
+			"delete_event",
+			{
+				description:
+					"Delete one planned calendar event (WORKOUT, NOTE, PLAN or TARGET). Preview-by-default: without confirm:true it returns the event and deletes NOTHING. " +
+					"An event paired to a completed activity is refused unless force:true is also passed. Does not delete activities — see delete_activity.",
+				inputSchema: schemas.DeleteEventInput,
+				annotations: DESTRUCTIVE,
+			},
+			async (args) => {
+				const notFound = { deleted: false, event_id: args.event_id, reason: "not found" };
+				let event: any;
+				try {
+					event = await this.client.getEvent(args.event_id);
+				} catch (e) {
+					if (e instanceof IntervalsApiError && e.status === 404) return text(notFound);
+					throw e;
+				}
+				// paired_activity_id is undocumented and only confirmed on the list
+				// endpoint, so fall back to that before concluding "not completed".
+				let pairedId = event?.paired_activity_id ?? null;
+				if (pairedId === null && event?.start_date_local) {
+					const day = String(event.start_date_local).slice(0, 10);
+					const listed = (await this.client.listEvents({ oldest: day, newest: day })) ?? [];
+					pairedId = listed.find((e: any) => e.id === args.event_id)?.paired_activity_id ?? null;
+				}
+				const brief = {
+					...pick(event ?? {}, ["id", "category", "name", "type", "start_date_local", "end_date_local", "icu_training_load", "description"]),
+					completed: pairedId !== null,
+					paired_activity_id: pairedId,
+				};
+				const needsForce = pairedId !== null && args.force !== true;
+				if (args.confirm !== true) {
+					return text({ preview: true, note: "Nothing deleted. Re-call with confirm:true to delete.", requires_force: pairedId !== null, event: brief });
+				}
+				if (needsForce) {
+					return text({ deleted: false, event_id: args.event_id, reason: "Event is paired to a completed activity; pass force:true to delete it anyway.", event: brief });
+				}
+				try {
+					await this.client.deleteEvent(args.event_id);
+				} catch (e) {
+					if (e instanceof IntervalsApiError && e.status === 404) return text(notFound);
+					throw e;
+				}
+				return text({ deleted: true, event_id: args.event_id, event: brief });
+			},
+		);
+
+		this.server.registerTool(
+			"get_sport_settings",
+			{
+				description:
+					"Current sport settings for every sport group: FTP, indoor FTP, LTHR, max HR, power zones and HR zones, plus athlete-level resting_hr. " +
+					"Read these at point of use rather than relying on remembered values, and to verify update_sport_settings. power_zones are % of FTP; hr_zones are zone CEILINGS in bpm.",
+				inputSchema: schemas.GetSportSettingsInput,
+				annotations: RO,
+			},
+			async () => {
+				const [records, athlete] = await Promise.all([this.client.listSportSettings(), this.client.getAthlete()]);
+				return text({
+					resting_hr: athlete?.icu_resting_hr ?? null,
+					sport_settings: (records ?? []).map((r: any) =>
+						pick(r, ["id", "types", "ftp", "indoor_ftp", "lthr", "max_hr", "power_zones", "power_zone_names", "hr_zones", "hr_zone_names"]),
+					),
+				});
+			},
+		);
+
+		this.server.registerTool(
+			"delete_activity",
+			{
+				description:
+					"Delete one completed activity. Preview-by-default: without confirm:true it returns the activity and deletes NOTHING. " +
+					"An activity with recorded sensor data, or paired to a planned event, is refused unless force:true is also passed. For a session that exists twice, use merge_duplicate_activities instead so its sets are kept.",
+				inputSchema: schemas.DeleteActivityInput,
+				annotations: DESTRUCTIVE,
+			},
+			async (args) => {
+				const activity = await this.client.getActivity(args.activity_id);
+				const risks: string[] = [];
+				if (hasRecordedData(activity)) risks.push("has recorded sensor data");
+				if (activity?.paired_event_id != null) risks.push("is paired to a planned event");
+				const brief = activityBrief(activity ?? {});
+				if (args.confirm !== true) {
+					return text({ preview: true, note: "Nothing deleted. Re-call with confirm:true to delete.", requires_force: risks.length > 0, risks, activity: brief });
+				}
+				if (risks.length && args.force !== true) {
+					return text({ deleted: false, reason: `Activity ${risks.join(" and ")}; pass force:true to delete it anyway.`, activity: brief });
+				}
+				await this.client.deleteActivity(args.activity_id);
+				return text({ deleted: true, activity: brief });
+			},
+		);
+
+		this.server.registerTool(
+			"merge_duplicate_activities",
+			{
+				description:
+					"Resolve gym sessions that exist twice because a manual entry was not matched to its Hevy import. Without pairs it scans oldest..newest and lists the duplicates, changing nothing. " +
+					"With pairs + confirm:true it copies the sets onto keep_id, verifies them by reading the activity back, checks that its load, description and event link are unchanged, and only then deletes merge_id. " +
+					"keep_id keeps its name, notes, load and weight lifted (weight is filled in only if empty). Stops at the first pair that fails. Merge ONE pair first and check it before doing the rest; at most 25 pairs per call.",
+				inputSchema: schemas.MergeDuplicateActivitiesInput,
+				annotations: DESTRUCTIVE,
+			},
+			async (args) => {
+				if (!args.pairs) {
+					if (args.confirm === true) {
+						throw new Error("confirm:true requires explicit pairs. Scan first, then pass the pairs to merge.");
+					}
+					const oldest = args.oldest ?? daysAgo(28);
+					const newest = args.newest ?? today();
+					const acts = ((await this.client.listActivities({ oldest, newest })) ?? []).filter((a: any) => a.moving_time != null);
+					const pairs = findDuplicatePairs(acts);
+					return text({ preview: true, oldest, newest, count: pairs.length, pairs: pairs.map(pairBrief) });
+				}
+
+				const ids = args.pairs.flatMap((p) => [normalizeActivityId(p.keep_id), normalizeActivityId(p.merge_id)]);
+				if (new Set(ids).size !== ids.length) throw new Error("Each activity may appear only once across pairs.");
+
+				const results: Record<string, unknown>[] = [];
+				for (const pair of args.pairs) {
+					try {
+						results.push(await this.mergePair(pair.keep_id, pair.merge_id, args.confirm === true));
+					} catch (e) {
+						results.push({ ...pair, status: "failed", error: e instanceof Error ? e.message : String(e) });
+						if (args.confirm === true) break;
+					}
+				}
+				return text({
+					preview: args.confirm !== true,
+					merged: results.filter((r) => r.status === "merged").length,
+					failed: results.filter((r) => r.status === "failed").length,
+					not_attempted: args.pairs.length - results.length,
+					results,
+				});
+			},
+		);
+	}
+
+	/**
+	 * Merge one imported strength activity into the activity being kept. The
+	 * delete is last and happens only after a fresh read proves the copy; every
+	 * earlier failure leaves both activities in place, and a re-run resumes.
+	 */
+	private async mergePair(keepId: string, mergeId: string, confirm: boolean): Promise<Record<string, unknown>> {
+		const [keep, source] = await Promise.all([this.client.getActivity(keepId), this.client.getActivity(mergeId)]);
+
+		if (!isStrengthImport(source)) throw new Error(`${mergeId} is not a Hevy import (source ${source?.source ?? "unknown"}).`);
+		if (!source.strength?.exercises?.length) throw new Error(`${mergeId} has no exercises to copy.`);
+		if (hasRecordedData(source)) throw new Error(`${mergeId} has recorded sensor data that a merge would lose.`);
+		const matched_by = matchSession(source, keep);
+		if (!matched_by) throw new Error(`${keepId} and ${mergeId} do not look like the same session.`);
+
+		const wanted = strengthFingerprint(source.strength);
+		const alreadyCopied = strengthFingerprint(keep.strength) === wanted;
+		if (keep.strength?.exercises?.length && !alreadyCopied) {
+			throw new Error(`${keepId} already has different strength data; not overwriting it.`);
+		}
+
+		const body: Record<string, unknown> = {};
+		if (!alreadyCopied) body.strength = source.strength;
+		if (!keep.kg_lifted && source.kg_lifted) body.kg_lifted = source.kg_lifted;
+		if (keep.paired_event_id == null && source.paired_event_id != null) body.paired_event_id = source.paired_event_id;
+
+		const summary = {
+			keep_id: keep.id,
+			merge_id: source.id,
+			start_date_local: keep.start_date_local,
+			name: keep.name,
+			matched_by,
+			total_sets: summarizeStrength(source.strength)?.total_sets,
+			fields_copied: Object.keys(body),
+			kg_lifted: { keep: keep.kg_lifted ?? null, hevy: source.kg_lifted ?? null },
+		};
+		if (!confirm) return { ...summary, status: "ready" };
+
+		if (Object.keys(body).length) await this.client.updateActivity(keepId, body);
+
+		const after = await this.client.getActivity(keepId);
+		if (strengthFingerprint(after?.strength) !== wanted) {
+			throw new Error("The sets did not read back correctly from the kept activity; the Hevy copy was NOT deleted.");
+		}
+		const expected: Record<string, any> = { ...keep, ...body };
+		const changed = ["name", "description", "icu_training_load", "icu_rpe", "kg_lifted", "paired_event_id"]
+			// An empty weight may legitimately be derived from the sets we just wrote.
+			.filter((f) => !(f === "kg_lifted" && !expected[f]))
+			.filter((f) => (after[f] ?? null) !== (expected[f] ?? null))
+			.map((f) => `${f} (${JSON.stringify(expected[f] ?? null)} → ${JSON.stringify(after[f] ?? null)})`);
+		if (changed.length) {
+			throw new Error(`Copying the sets also changed the kept activity: ${changed.join("; ")}. The Hevy copy was NOT deleted.`);
+		}
+
+		await this.client.deleteActivity(mergeId);
+		return { ...summary, status: "merged" };
 	}
 }

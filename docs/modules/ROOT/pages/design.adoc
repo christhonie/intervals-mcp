@@ -60,7 +60,7 @@ Notable API facts encoded in the client:
 
 == Coaching logic
 
-`src/business.ts` holds the rules that make this server more than a generic API wrapper: Rule 1 (WeightTraining load), and the `overreachRisk` / `fatigueSpike` / `hrvTrendDown` flags.
+`src/business.ts` holds the rules that make this server more than a generic API wrapper: the missing-load warning (Rule 1 is retired, see ADR-016), and the `overreachRisk` / `fatigueSpike` / `hrvTrendDown` flags.
 
 == Deployment
 

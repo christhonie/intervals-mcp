@@ -328,6 +328,68 @@ Consequences::
 * The Supabase `smo2_resaturation_rate` from `i156869660` is still lag-inflated (per note B's standing observation) and should be recomputed from corrected nadir positions once the intermediate stream is used live — that observation survives note B's withdrawal.
 * Risk: unit-validated against the fixture (25 tests, incl. the align per-bout nadir reproduction) but not yet live-validated end-to-end — confirm post-deploy.
 
+[#adr-016]
+=== ADR-016: Retire Rule 1 — never derive training load from RPE
+
+:adr-status: Accepted
+:adr-date: 2027-01-01
+
+Status:: Accepted
+
+Context::
+Rule 1 set WeightTraining load to `round(rpe × minutes × 0.15)`. Compared with heart-rate-based load on the same sessions it overstated load by 1.8–3.9×, because it treats rest between sets as continuous effort. That inflated CTL and ATL and triggered false overreach flags.
+
+Decision::
+Remove the calculation from `push_workout`, `update_event`, `update_activity` and `create_activity`. `rpe` and `duration_minutes` are still accepted so existing callers do not break, but nothing is stored from them; on WeightTraining without an explicit load the result carries a `warning`. `create_activity` gains `icu_training_load`, which it previously lacked.
+
+Consequences::
++
+* Positive: no silent load inflation, and a missing load is visible to the caller.
+* Negative: callers must supply gym load themselves (`hr_load` when heart rate was recorded, otherwise a calibrated estimate).
+
+[#adr-017]
+=== ADR-017: Native Hevy strength data, and a verified merge for duplicates
+
+:adr-status: Accepted
+:adr-date: 2027-01-01
+
+Status:: Accepted
+
+Context::
+Since December 2026 Intervals.icu imports Hevy workouts as activities with `source: HEVY` and a structured `strength` object. It merges them into a matching recording (starts within 5 minutes, durations within about 20%), but sessions previously created through the API (`source: MANUAL`) were not matched and now exist twice. The UI offers no manual merge. The manual copy holds the load, notes and planned-event link; the import holds the sets.
+
+Decision::
++
+* Keep the manual activity and copy `strength` onto it, then delete the import. `merge_duplicate_activities` does this server-side so sets never pass through the assistant.
+* The delete is last. It runs only after a fresh read shows identical sets and an unchanged load, description and event link. Any failure leaves both activities in place and stops the batch.
+* Match on the Hevy workout id quoted in the description first, then on the same time and duration rule Intervals.icu uses.
+* Report duplicates in `get_training_history` and `get_training_summary` rather than silently excluding them, so totals still agree with the Intervals.icu UI.
+* `create_activity` refuses when the session already exists, unless `allow_duplicate:true`.
+
+Consequences::
++
+* Positive: existing duplicates can be resolved and new ones are prevented.
+* Risk: whether a deleted import is re-created by a later Hevy history download is not documented. Merge one pair and check before running the rest.
+
+[#adr-018]
+=== ADR-018: HR-zone writes send the full record, `recalcHrZones=false`, and read back
+
+:adr-status: Accepted
+:adr-date: 2027-01-01
+
+Status:: Accepted
+
+Context::
+Writing `hr_zones` alone returned success but the values did not persist (BUG-06). Sending thresholds and zones together worked. Separately, the OpenAPI spec marks the `recalcHrZones` query parameter as required on this endpoint and the client never sent it.
+
+Decision::
+When `hr_zones` is supplied, merge it with the record's current `ftp`, `lthr`, `max_hr` and `power_zones`. Always send `recalcHrZones=false`. After a confirmed write, re-read the record and report `persisted` plus any `not_persisted` fields. Add `get_sport_settings` as the dedicated read path.
+
+Consequences::
++
+* Positive: a dropped write is reported instead of looking successful.
+* Changing `lthr` or `max_hr` does not re-derive HR zones; callers that want new zones must send them.
+
 == Requirement change log
 
 [cols="1,3",options="header"]
@@ -340,6 +402,7 @@ Consequences::
 | 2026-06-13 | Phase 10 — `get_activity_streams` (raw per-second streams) added for the SmO₂ + DFA α1 baselining programme (v0.1.14). API shape differed from the handover spec (query param `types`, array response) — see ADR-013.
 | 2026-06-13 | Phase 11 (part 1) — Signal Processing Toolkit foundation + 5 reducer tools (`detect_threshold_crossings`, `detect_peaks_nadirs`, `compute_epoch_stats`, `compute_correlation_window`, `detect_plateaus`) at v0.1.15. Derived-stream handles + shared cached fetch; vitest harness + `i156869660` fixture. Shapers + `align_events_to_stream` follow in v0.1.16. See ADR-014.
 | 2026-06-13 | Phase 11 (part 2) — `smooth_stream`/`compute_derivative` (handle producers), `extract_segment`, `align_events_to_stream`, correlation `lag_scan_seconds`, and opt-in `include_stream`/`include_streams` at v0.1.16. The v0.1.15 "note B" lag-compensation fields were withdrawn in favour of exposing the intermediate stream. See ADR-015.
+| 2027-01-01 | Phase 12 — Rule 1 retired (ADR-016); `delete_event`, `get_sport_settings`, `delete_activity`, `merge_duplicate_activities`; native Hevy `strength` support and duplicate reporting (ADR-017); HR-zone write fix (ADR-018); OpenAPI spec refreshed. v0.1.17.
 |===
 
 == Validation status

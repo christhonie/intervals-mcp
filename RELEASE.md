@@ -6,6 +6,37 @@ only** — the CI release pipeline (`.github/workflows/release.yml`) builds the
 image from that version on merge to `main` and bumps `k8s/deployment.yaml`
 itself (do not bump the manifest in a PR; see ADR-013/the pipeline header).
 
+## 0.1.17 — 2027-01-01
+
+Phase 12 — Rule 1 retired, delete and sport-settings tools, and support for the
+strength data Intervals.icu now imports from Hevy.
+
+### Changed
+- **Training load is never computed from RPE** (Rule 1 retired, ADR-016).
+  `push_workout`, `update_event`, `update_activity` and `create_activity` write a
+  load only when `icu_training_load` is supplied. `rpe` + `duration_minutes` alone
+  on WeightTraining returns a `warning`.
+- **`create_activity`** accepts `icu_training_load`, and creates nothing when an
+  activity already exists for the session (override: `allow_duplicate: true`).
+- **`get_training_history`** adds `source`, a compact `strength` summary, and
+  `possible_duplicates`. **`get_training_summary`** adds a `duplicates` block with
+  the overcounted hours and load; the totals themselves are unchanged.
+
+### Added
+- **`delete_event`**, **`delete_activity`** — preview-by-default, with `force` for
+  completed events and for recorded or paired activities.
+- **`get_sport_settings`** — thresholds and zones for every sport, plus resting HR.
+- **`merge_duplicate_activities`** — finds sessions present both as a manual entry
+  and a Hevy import, copies the sets onto the manual entry, verifies them, then
+  deletes the import (ADR-017).
+- **`update_activity`** accepts `strength` (structured exercises and sets).
+
+### Fixed
+- **`update_sport_settings` HR zones** (BUG-06, ADR-018): sends the full thresholds
+  and zones, passes the required `recalcHrZones=false`, and reads the record back to
+  report `persisted`.
+- `openapi-spec.json` refreshed from the live API.
+
 ## 0.1.16 — 2026-06-13
 
 Phase 11 part 2 — Signal Processing Toolkit: the 3 shaper tools (as derived-stream

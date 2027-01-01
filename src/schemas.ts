@@ -236,6 +236,59 @@ export const GetWellnessInput = {
 	newest: isoDate().optional().describe("End date (ISO). Default: today."),
 };
 
+/** Accepted for backwards compatibility; load is never computed from RPE. */
+const ignoredLoadInput = () =>
+	z
+		.number()
+		.optional()
+		.describe("Deprecated and not stored. Training load is never computed from this; supply icu_training_load.");
+
+const strengthSet = z
+	.object({
+		type: z.enum(["normal", "warmup", "drop", "failure"]).optional(),
+		reps: z.number().int().optional(),
+		kg: z.number().optional(),
+		seconds: z.number().int().optional(),
+		meters: z.number().optional(),
+		rpe: z.number().optional(),
+	})
+	.passthrough();
+
+// passthrough: upstream is still extending this structure, so unknown fields on a
+// strength object read from another activity must survive a round trip.
+const strength = z
+	.object({
+		source: z.string().optional(),
+		external_id: z.string().optional(),
+		exercises: z.array(
+			z
+				.object({
+					id: z.string().optional().describe("Intervals.icu exercise id, e.g. romanian-deadlift."),
+					external_id: z.string().optional(),
+					name: z.string(),
+					measure: z
+						.enum([
+							"weight_reps",
+							"assisted_reps",
+							"weighted_reps",
+							"reps",
+							"time",
+							"weight_time",
+							"distance_time",
+							"weight_distance",
+						])
+						.optional(),
+					category: z.string().optional(),
+					muscles: z.array(z.string()).optional(),
+					secondary: z.array(z.string()).optional(),
+					per_side: z.boolean().optional(),
+					sets: z.array(strengthSet),
+				})
+				.passthrough(),
+		),
+	})
+	.passthrough();
+
 export const PushWorkoutInput = {
 	date: isoDate().describe("Calendar date for the planned workout (ISO)."),
 	name: z.string().describe("Workout name shown on the calendar."),
@@ -245,8 +298,8 @@ export const PushWorkoutInput = {
 	icu_training_load: z.number().int().optional().describe("Explicit training load (TSS). Optional."),
 	tags: z.array(z.string()).optional().describe("Tag strings, passed through unchanged."),
 	indoor: z.boolean().optional().describe("Pass through only if explicitly set."),
-	rpe: z.number().optional().describe("RPE — used with duration_minutes for WeightTraining load (Rule 1)."),
-	duration_minutes: z.number().optional().describe("Duration in minutes — used for WeightTraining load (Rule 1)."),
+	rpe: ignoredLoadInput(),
+	duration_minutes: ignoredLoadInput(),
 };
 
 export const UpdateEventInput = {
@@ -267,8 +320,8 @@ export const UpdateEventInput = {
 	end_date_local: isoDate()
 		.optional()
 		.describe("New exclusive end date (ISO) — the day AFTER the last visible day (e.g. shortening a PLAN phase bar). Accepted for WORKOUT/NOTE/PLAN; TARGET events reject date changes on PUT."),
-	rpe: z.number().optional().describe("RPE — used with duration_minutes for WeightTraining load (Rule 1)."),
-	duration_minutes: z.number().optional(),
+	rpe: ignoredLoadInput(),
+	duration_minutes: ignoredLoadInput(),
 };
 
 export const PushNoteInput = {
@@ -317,8 +370,11 @@ export const UpdateActivityInput = {
 	tags: z.array(z.string()).optional(),
 	type: z.string().optional(),
 	kg_lifted: z.number().optional().describe("Total weight lifted (kg) for a strength session — Intervals' Weight Lifted field."),
-	rpe: z.number().optional().describe("RPE — used with duration_minutes for WeightTraining load (Rule 1)."),
-	duration_minutes: z.number().optional(),
+	strength: strength
+		.optional()
+		.describe("Structured exercises and sets, in the shape get_activity_detail returns. Replaces the activity's whole strength object."),
+	rpe: ignoredLoadInput(),
+	duration_minutes: ignoredLoadInput(),
 };
 
 export const CreateActivityInput = {
@@ -327,11 +383,16 @@ export const CreateActivityInput = {
 	start_date_local: z.string().describe("Start datetime (ISO, e.g. 2026-06-05T18:00:00)."),
 	moving_time: z.number().int().optional().describe("Duration in seconds."),
 	description: z.string().optional(),
-	rpe: z.number().optional(),
-	duration_minutes: z.number().optional(),
+	icu_training_load: z.number().int().optional().describe("Training load. Never auto-computed; supply it for strength sessions."),
+	rpe: ignoredLoadInput(),
+	duration_minutes: ignoredLoadInput(),
 	paired_event_id: z.number().int().optional().describe("Link to a planned event."),
 	tags: z.array(z.string()).optional(),
 	indoor: z.boolean().optional(),
+	allow_duplicate: z
+		.boolean()
+		.optional()
+		.describe("Create even though an activity already exists for this session. Default false: nothing is created and the existing activity is returned."),
 	kg_lifted: z.number().optional().describe("Total weight lifted (kg) for a strength session — Intervals' Weight Lifted field."),
 };
 
@@ -447,4 +508,41 @@ export const UpdateActivityTypeInput = {
 		.describe(
 			"Safety guard. When false/omitted the tool returns a preview diff (current → proposed) WITHOUT writing. Pass true to commit.",
 		),
+};
+
+const confirmWrite = (what: string) =>
+	z.boolean().optional().describe(`Safety guard. When false/omitted the tool returns a preview and ${what} nothing. Pass true to commit.`);
+
+export const DeleteEventInput = {
+	event_id: z.number().int().describe("Calendar event id (see get_events)."),
+	confirm: confirmWrite("deletes"),
+	force: z.boolean().optional().describe("Required, with confirm, to delete an event that is paired to a completed activity."),
+};
+
+export const GetSportSettingsInput = {};
+
+export const DeleteActivityInput = {
+	activity_id: z.string().describe("Activity id, e.g. i150320999."),
+	confirm: confirmWrite("deletes"),
+	force: z
+		.boolean()
+		.optional()
+		.describe("Required, with confirm, to delete an activity that has recorded sensor data or is paired to a planned event."),
+};
+
+export const MergeDuplicateActivitiesInput = {
+	oldest: isoDate().optional().describe("Start of the range to scan for duplicates (ISO). Default: 28 days ago. Ignored when pairs is given."),
+	newest: isoDate().optional().describe("End of the range to scan (ISO). Default: today. Ignored when pairs is given."),
+	pairs: z
+		.array(
+			z.object({
+				keep_id: z.string().describe("Activity to keep: receives the sets."),
+				merge_id: z.string().describe("Imported Hevy activity: deleted once its sets are verified on keep_id."),
+			}),
+		)
+		.min(1)
+		.max(25)
+		.optional()
+		.describe("Exact pairs to merge, taken from a scan. Required with confirm:true."),
+	confirm: confirmWrite("changes"),
 };
